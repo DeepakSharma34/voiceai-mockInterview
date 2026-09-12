@@ -1,0 +1,24 @@
+requests
+fastapi
+uvicorn
+streamlit
+pydantic
+python-dotenv
+pdfplumber
+
+# --- Agent orchestration ---
+langgraph
+langchain-core
+langchain-groq
+groq
+
+# --- Voice pipeline (all free) ---
+livekit-agents
+livekit-api
+livekit-plugins-silero
+livekit-plugins-openai      # only used to reach Groq's OpenAI-compatible endpoint
+faster-whisper
+edge-tts
+pydub                        # mp3 -> PCM decoding for edge-tts (needs ffmpeg installed)
+numpy
+httpx
