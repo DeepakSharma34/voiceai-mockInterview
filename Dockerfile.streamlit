@@ -10,4 +10,6 @@ COPY . .
 
 # Render sets $PORT; Streamlit must bind to 0.0.0.0 (not localhost) to be
 # reachable from outside the container.
-CMD streamlit run app.py --server.port $PORT --server.address 0.0.0.0
+# app.py lives in frontend/ (matches its own ROOT_DIR = parent.parent
+# assumption, which expects to be one folder below the repo root).
+CMD streamlit run frontend/app.py --server.port $PORT --server.address 0.0.0.0
