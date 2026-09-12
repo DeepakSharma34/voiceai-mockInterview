@@ -1,6 +1,7 @@
 requests
 fastapi
 uvicorn
+sqlalchemy
 streamlit
 pydantic
 python-dotenv
