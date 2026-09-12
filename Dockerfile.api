@@ -1,0 +1,12 @@
+# Dockerfile for the FastAPI backend (main.py) — deploy as its own Render Web Service.
+FROM python:3.11-slim
+
+WORKDIR /app
+
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+
+COPY . .
+
+# Render sets $PORT automatically; FastAPI must bind to it, not a fixed port.
+CMD uvicorn main:app --host 0.0.0.0 --port $PORT

@@ -1,0 +1,27 @@
+# Dockerfile for the LiveKit voice worker (voice_pipeline.py) — deploy as
+# its own Render Web Service. Needs ffmpeg for edge-tts's mp3-to-PCM decode.
+FROM python:3.11-slim
+
+# ffmpeg is a system package, not a pip package — must be installed here.
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+
+COPY . .
+
+WORKDIR /app/backend
+
+# Pre-download Silero VAD model weights at build time, not on every
+# container restart (faster cold starts, and avoids relying on network
+# access being available at container start-up on every restart).
+RUN python voice_pipeline.py download-files
+
+# Render sets $PORT; the worker's built-in health server binds to it
+# (configured via WorkerOptions(port=...) in voice_pipeline.py).
+# "start" is the production subcommand — "dev" is for local development
+# only and includes hot-reload behavior we don't want in production.
+CMD ["python", "voice_pipeline.py", "start"]
