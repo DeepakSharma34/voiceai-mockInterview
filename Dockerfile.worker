@@ -15,10 +15,13 @@ COPY . .
 
 WORKDIR /app/backend
 
-# Pre-download Silero VAD model weights at build time, not on every
-# container restart (faster cold starts, and avoids relying on network
-# access being available at container start-up on every restart).
-RUN python voice_pipeline.py download-files
+# NOTE: Silero VAD weights are NOT pre-downloaded at build time here.
+# voice_pipeline.py imports graph_agents.py at module load, which
+# constructs a ChatGroq client requiring GROQ_API_KEY immediately — and
+# secrets set in Render's dashboard are only available at RUNTIME, not
+# during the Docker build (correctly so — baking secrets into image
+# layers is a real security risk). So VAD downloads on first container
+# start instead, adding a few seconds to the first boot only.
 
 # Render sets $PORT; the worker's built-in health server binds to it
 # (configured via WorkerOptions(port=...) in voice_pipeline.py).
