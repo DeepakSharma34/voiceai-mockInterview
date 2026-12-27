@@ -1,0 +1,14 @@
+fastapi
+uvicorn
+sqlalchemy
+pydantic
+python-dotenv
+pdfplumber
+python-multipart
+livekit-api
+
+# --- Agent orchestration ---
+langgraph
+langchain-core
+langchain-groq
+groq

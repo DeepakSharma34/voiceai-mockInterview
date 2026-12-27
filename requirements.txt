@@ -6,6 +6,7 @@ streamlit
 pydantic
 python-dotenv
 pdfplumber
+python-multipart
 
 # --- Agent orchestration ---
 langgraph

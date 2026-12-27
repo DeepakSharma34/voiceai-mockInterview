@@ -3,6 +3,7 @@ import sys
 import time
 import uuid
 import asyncio
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Dict, Any, List, Literal
 
@@ -24,6 +25,13 @@ load_dotenv(ROOT_DIR / ".env")
 
 LIVEKIT_API_KEY = os.getenv("LIVEKIT_API_KEY")
 LIVEKIT_API_SECRET = os.getenv("LIVEKIT_API_SECRET")
+MAX_RESUME_BYTES = int(os.getenv("MAX_RESUME_BYTES", str(5 * 1024 * 1024)))
+_cors_env = os.getenv("CORS_ALLOW_ORIGINS", "").strip()
+CORS_ALLOW_ORIGINS = (
+    [origin.strip() for origin in _cors_env.split(",") if origin.strip()]
+    if _cors_env
+    else ["*"]
+)
 
 from backend.graph_agents import (
     compiled_graph,
@@ -36,25 +44,27 @@ from backend.database import init_db, get_db
 from backend.models import InterviewSession
 
 
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # Creates data/interview.db, ensures tables and additive columns exist.
+    # Safe to call every startup.
+    init_db()
+    yield
+
+
 app = FastAPI(
     title="Voice AI Mock Interviewer API",
     description="API for interview sessions, questions, transcript, and scorecards.",
+    lifespan=lifespan,
 )
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=CORS_ALLOW_ORIGINS,
     allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
-
-
-@app.on_event("startup")
-def on_startup():
-    # Creates data/interview.db and the sessions table if they don't exist
-    # yet. Safe to call every startup — it's a no-op if tables already exist.
-    init_db()
 
 
 class StartInterviewRequest(BaseModel):
@@ -86,6 +96,7 @@ class SessionUpdateRequest(BaseModel):
     current_question_index: int = 0
     current_question: str = ""
     next_action: str = ""
+    coverage_summary: str = ""
     is_complete: bool = False
     scorecard: Dict[str, Any] = Field(default_factory=dict)
 
@@ -115,16 +126,23 @@ async def parse_resume(file: UploadFile = File(...)):
     with plain text, never a file.
     """
 
-    if not file.filename.lower().endswith(".pdf"):
+    filename = (file.filename or "").strip()
+    if not filename.lower().endswith(".pdf"):
         raise HTTPException(
             status_code=400,
             detail="Only PDF files are supported for resume upload.",
         )
 
-    file_bytes = await file.read()
+    file_bytes = await file.read(MAX_RESUME_BYTES + 1)
 
     if not file_bytes:
         raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+
+    if len(file_bytes) > MAX_RESUME_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail=f"Uploaded PDF exceeds the {MAX_RESUME_BYTES // (1024 * 1024)} MB limit.",
+        )
 
     try:
         raw_text = extract_text_from_pdf(file_bytes)
@@ -135,7 +153,7 @@ async def parse_resume(file: UploadFile = File(...)):
 
     return {
         "status": "success",
-        "filename": file.filename,
+        "filename": filename,
         "resume_text": resume_text,
         "char_count": len(resume_text),
     }
@@ -208,12 +226,18 @@ async def start_interview(payload: StartInterviewRequest, db: Session = Depends(
     to SQLite so it survives server restarts.
     """
 
+    if not payload.resume_text.strip():
+        raise HTTPException(status_code=400, detail="resume_text cannot be empty.")
+
+    if not payload.jd_text.strip():
+        raise HTTPException(status_code=400, detail="jd_text cannot be empty.")
+
     try:
         room_name = f"interview-{uuid.uuid4().hex[:8]}"
 
         initial_state: InterviewState = {
-            "resume_text": payload.resume_text,
-            "jd_text": payload.jd_text,
+            "resume_text": payload.resume_text.strip(),
+            "jd_text": payload.jd_text.strip(),
             "experience_level": payload.experience_level,
             "round_type": payload.round_type,
             "difficulty": payload.difficulty,
@@ -225,12 +249,13 @@ async def start_interview(payload: StartInterviewRequest, db: Session = Depends(
             "current_question_index": 0,
             "current_question": "",
             "next_action": "",
+            "coverage_summary": "",
             "is_complete": False,
             "session_transcript": [],
             "scorecard": {},
         }
 
-        processed_state = compiled_graph.invoke(initial_state)
+        processed_state = await asyncio.to_thread(compiled_graph.invoke, initial_state)
 
         first_question = processed_state.get("current_question", "")
 
@@ -254,6 +279,7 @@ async def start_interview(payload: StartInterviewRequest, db: Session = Depends(
         }
 
     except Exception as error:
+        db.rollback()
         raise HTTPException(
             status_code=500,
             detail=f"Interview initialization failed: {str(error)}",
@@ -277,14 +303,30 @@ async def update_session(payload: SessionUpdateRequest, db: Session = Depends(ge
 
     session_row = _get_session_or_404(db, payload.room_name)
 
-    session_row.session_transcript = payload.session_transcript
-    session_row.current_question_index = payload.current_question_index
-    session_row.current_question = payload.current_question
-    session_row.next_action = payload.next_action
-    session_row.is_complete = payload.is_complete
-    session_row.scorecard = payload.scorecard
+    # Prevent a delayed worker turn from overwriting a session that was
+    # already finalized (e.g. candidate clicked "End Interview" mid-turn).
+    if session_row.is_complete:
+        raise HTTPException(
+            status_code=409,
+            detail="Interview session is already complete.",
+        )
 
-    db.commit()
+    try:
+        session_row.session_transcript = payload.session_transcript
+        session_row.current_question_index = payload.current_question_index
+        session_row.current_question = payload.current_question
+        session_row.next_action = payload.next_action
+        session_row.coverage_summary = payload.coverage_summary
+        session_row.is_complete = payload.is_complete
+        session_row.scorecard = payload.scorecard
+
+        db.commit()
+    except Exception as error:
+        db.rollback()
+        raise HTTPException(
+            status_code=500,
+            detail=f"Could not update session state: {str(error)}",
+        )
 
     return {"status": "success"}
 
@@ -331,6 +373,7 @@ async def submit_answer(payload: AnswerRequest, db: Session = Depends(get_db)):
         }
 
     except Exception as error:
+        db.rollback()
         raise HTTPException(
             status_code=500,
             detail=f"Could not process candidate answer: {str(error)}",
@@ -370,6 +413,7 @@ async def evaluate_interview(payload: EvaluateRequest, db: Session = Depends(get
         }
 
     except Exception as error:
+        db.rollback()
         raise HTTPException(
             status_code=500,
             detail=f"Interview evaluation failed: {str(error)}",

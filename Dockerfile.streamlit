@@ -1,15 +1,15 @@
-# Dockerfile for the Streamlit frontend (app.py) — deploy as its own Render Web Service.
+# Dockerfile for the Streamlit frontend (frontend/app.py) — deploy as its own Render Web Service.
 FROM python:3.11-slim
 
 WORKDIR /app
 
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+COPY requirements.streamlit.txt .
+RUN pip install --no-cache-dir -r requirements.streamlit.txt
 
-COPY . .
+COPY frontend/ ./frontend/
+
+ENV PORT=8501
 
 # Render sets $PORT; Streamlit must bind to 0.0.0.0 (not localhost) to be
 # reachable from outside the container.
-# app.py lives in frontend/ (matches its own ROOT_DIR = parent.parent
-# assumption, which expects to be one folder below the repo root).
-CMD streamlit run frontend/app.py --server.port $PORT --server.address 0.0.0.0
+CMD ["sh", "-c", "streamlit run frontend/app.py --server.port ${PORT} --server.address 0.0.0.0"]

@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timezone
 
 from sqlalchemy import Column, String, Integer, Float, Text, DateTime, Boolean, JSON
 
@@ -20,7 +20,7 @@ class InterviewSession(Base):
     __tablename__ = "sessions"
 
     room_name = Column(String, primary_key=True)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
 
     resume_text = Column(Text, nullable=True)
     jd_text = Column(Text, nullable=True)
@@ -37,6 +37,7 @@ class InterviewSession(Base):
     current_question_index = Column(Integer, default=0)
     current_question = Column(Text, default="")
     next_action = Column(String, default="")
+    coverage_summary = Column(Text, default="")
     is_complete = Column(Boolean, default=False)
 
     session_transcript = Column(JSON, default=list)
@@ -58,6 +59,7 @@ class InterviewSession(Base):
             "current_question_index": self.current_question_index or 0,
             "current_question": self.current_question or "",
             "next_action": self.next_action or "",
+            "coverage_summary": self.coverage_summary or "",
             "is_complete": bool(self.is_complete),
             "session_transcript": self.session_transcript or [],
             "scorecard": self.scorecard or {},
@@ -84,6 +86,7 @@ class InterviewSession(Base):
         )
         self.current_question = state.get("current_question", self.current_question)
         self.next_action = state.get("next_action", self.next_action)
+        self.coverage_summary = state.get("coverage_summary", self.coverage_summary)
         self.is_complete = state.get("is_complete", self.is_complete)
         self.session_transcript = state.get(
             "session_transcript", self.session_transcript

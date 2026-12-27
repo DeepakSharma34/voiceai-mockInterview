@@ -1,4 +1,4 @@
-# Dockerfile for the LiveKit voice worker (voice_pipeline.py) — deploy as
+# Dockerfile for the LiveKit voice worker (backend/voice_pipeline.py) — deploy as
 # its own Render Web Service. Needs ffmpeg for edge-tts's mp3-to-PCM decode.
 FROM python:3.11-slim
 
@@ -8,23 +8,16 @@ RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg \
 
 WORKDIR /app
 
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+COPY requirements.worker.txt .
+RUN pip install --no-cache-dir -r requirements.worker.txt
 
-COPY . .
+COPY backend/ ./backend/
 
 WORKDIR /app/backend
 
-# NOTE: Silero VAD weights are NOT pre-downloaded at build time here.
-# voice_pipeline.py imports graph_agents.py at module load, which
-# constructs a ChatGroq client requiring GROQ_API_KEY immediately — and
-# secrets set in Render's dashboard are only available at RUNTIME, not
-# during the Docker build (correctly so — baking secrets into image
-# layers is a real security risk). So VAD downloads on first container
-# start instead, adding a few seconds to the first boot only.
+ENV PORT=8081
 
-# Render sets $PORT; the worker's built-in health server binds to it
-# (configured via WorkerOptions(port=...) in voice_pipeline.py).
-# "start" is the production subcommand — "dev" is for local development
-# only and includes hot-reload behavior we don't want in production.
+# WorkerOptions(port=int(os.getenv("PORT", "8081"))) binds the worker's
+# built-in health server to Render's $PORT. "start" is the production
+# subcommand (use "dev" only for local development).
 CMD ["python", "voice_pipeline.py", "start"]

@@ -1,5 +1,5 @@
 from pathlib import Path
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.orm import sessionmaker, declarative_base
 
 DB_DIR = Path(__file__).resolve().parent.parent / "data"
@@ -13,10 +13,25 @@ SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 Base = declarative_base()
 
 
+def _ensure_sqlite_columns():
+    """Apply lightweight additive column migrations for existing SQLite DBs."""
+    inspector = inspect(engine)
+    if "sessions" not in inspector.get_table_names():
+        return
+
+    existing_columns = {col["name"] for col in inspector.get_columns("sessions")}
+    if "coverage_summary" not in existing_columns:
+        with engine.begin() as conn:
+            conn.execute(
+                text("ALTER TABLE sessions ADD COLUMN coverage_summary TEXT DEFAULT ''")
+            )
+
+
 def init_db():
     """Create all tables if they don't already exist. Call once at startup."""
     import backend.models  # noqa: F401  (registers models on Base before create_all)
     Base.metadata.create_all(bind=engine)
+    _ensure_sqlite_columns()
 
 
 def get_db():

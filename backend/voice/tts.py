@@ -18,6 +18,7 @@ rename, not a redesign.
 
 import asyncio
 import io
+import re
 import uuid
 import edge_tts
 from pydub import AudioSegment
@@ -28,6 +29,16 @@ from livekit.agents import tts
 DEFAULT_VOICE = "en-US-GuyNeural"   # try "en-US-JennyNeural" for a female voice
 SAMPLE_RATE = 24000
 NUM_CHANNELS = 1
+_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
+
+
+def _split_into_chunks(text: str) -> list[str]:
+    """Split multi-sentence text so the first sentence can play sooner."""
+    cleaned = text.strip()
+    if not cleaned:
+        return []
+    parts = [part.strip() for part in _SENTENCE_SPLIT_RE.split(cleaned) if part.strip()]
+    return parts if parts else [cleaned]
 
 
 class EdgeTTS(tts.TTS):
@@ -53,28 +64,33 @@ class EdgeTTSChunkedStream(tts.ChunkedStream):
         super().__init__(tts=tts, input_text=input_text, conn_options=conn_options)
         self._voice = voice
 
-    async def _run(self, output_emitter: tts.AudioEmitter) -> None:
-        communicate = edge_tts.Communicate(self._input_text, self._voice)
+    async def _synthesize_chunk_pcm(self, text: str) -> bytes:
+        communicate = edge_tts.Communicate(text, self._voice)
 
-        mp3_bytes = b""
+        mp3_bytes = bytearray()
         async for chunk in communicate.stream():
             if chunk["type"] == "audio":
-                mp3_bytes += chunk["data"]
+                mp3_bytes.extend(chunk["data"])
+
+        if not mp3_bytes:
+            return b""
 
         # Decode mp3 -> mono 16-bit PCM at SAMPLE_RATE (requires ffmpeg).
         # pydub calls ffmpeg synchronously/blocking, so run it off-thread —
-        # otherwise it stalls LiveKit's async event loop (seen as a
-        # "job executor is unresponsive" warning in the logs).
+        # otherwise it stalls LiveKit's async event loop.
         def _decode():
             audio_segment = (
-                AudioSegment.from_file(io.BytesIO(mp3_bytes), format="mp3")
+                AudioSegment.from_file(io.BytesIO(bytes(mp3_bytes)), format="mp3")
                 .set_frame_rate(SAMPLE_RATE)
                 .set_channels(NUM_CHANNELS)
                 .set_sample_width(2)  # 16-bit
             )
             return audio_segment.raw_data
 
-        pcm_bytes = await asyncio.to_thread(_decode)
+        return await asyncio.to_thread(_decode)
+
+    async def _run(self, output_emitter: tts.AudioEmitter) -> None:
+        chunks = _split_into_chunks(self._input_text)
 
         output_emitter.initialize(
             request_id=str(uuid.uuid4()),
@@ -82,5 +98,12 @@ class EdgeTTSChunkedStream(tts.ChunkedStream):
             num_channels=NUM_CHANNELS,
             mime_type="audio/pcm",
         )
-        output_emitter.push(pcm_bytes)
+
+        # Synthesize and emit sentence-by-sentence so the listener hears the
+        # interviewer start speaking without waiting for the entire turn's MP3.
+        for sentence in chunks:
+            pcm_bytes = await self._synthesize_chunk_pcm(sentence)
+            if pcm_bytes:
+                output_emitter.push(pcm_bytes)
+
         output_emitter.flush()

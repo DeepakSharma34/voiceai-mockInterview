@@ -1,0 +1,19 @@
+httpx
+pydantic
+python-dotenv
+
+# --- Agent orchestration ---
+langgraph
+langchain-core
+langchain-groq
+groq
+
+# --- Voice pipeline (all free) ---
+livekit-agents
+livekit-plugins-silero
+livekit-plugins-openai      # only used to reach Groq's OpenAI-compatible endpoint
+edge-tts
+pydub                       # mp3 -> PCM decoding for edge-tts (needs ffmpeg installed)
+numpy
+# Optional: uncomment only if you set STT_PROVIDER=local (heavy on 512MB hosts)
+# faster-whisper

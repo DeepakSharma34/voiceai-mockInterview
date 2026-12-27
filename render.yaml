@@ -1,0 +1,60 @@
+services:
+  - type: web
+    name: voiceai-api
+    runtime: docker
+    dockerfilePath: ./Dockerfile.api
+    plan: free
+    healthCheckPath: /
+    envVars:
+      - key: PORT
+        value: "8000"
+      - key: GROQ_API_KEY
+        sync: false
+      - key: LIVEKIT_API_KEY
+        sync: false
+      - key: LIVEKIT_API_SECRET
+        sync: false
+      - key: GROQ_LLM_MODEL
+        value: openai/gpt-oss-120b
+      - key: CORS_ALLOW_ORIGINS
+        value: "*"
+
+  - type: web
+    name: voiceai-worker
+    runtime: docker
+    dockerfilePath: ./Dockerfile.worker
+    plan: free
+    envVars:
+      - key: PORT
+        value: "8081"
+      - key: GROQ_API_KEY
+        sync: false
+      - key: LIVEKIT_URL
+        sync: false
+      - key: LIVEKIT_API_KEY
+        sync: false
+      - key: LIVEKIT_API_SECRET
+        sync: false
+      - key: GROQ_LLM_MODEL
+        value: openai/gpt-oss-120b
+      - key: STT_PROVIDER
+        value: groq
+      - key: GROQ_STT_MODEL
+        value: whisper-large-v3-turbo
+      - key: STT_LANGUAGE
+        value: en
+      - key: FASTAPI_URL
+        sync: false # Set to https://<your-voiceai-api>.onrender.com after API deploys
+
+  - type: web
+    name: voiceai-frontend
+    runtime: docker
+    dockerfilePath: ./Dockerfile.streamlit
+    plan: free
+    envVars:
+      - key: PORT
+        value: "8501"
+      - key: LIVEKIT_URL
+        sync: false
+      - key: FASTAPI_URL
+        sync: false # Set to https://<your-voiceai-api>.onrender.com after API deploys

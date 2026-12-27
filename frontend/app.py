@@ -5,7 +5,6 @@ import json
 from pathlib import Path
 from typing import Dict, Any
 
-import pdfplumber
 import requests
 import streamlit as st
 import streamlit.components.v1 as components
@@ -20,7 +19,7 @@ if str(ROOT_DIR) not in sys.path:
 
 load_dotenv(ROOT_DIR / ".env")
 
-FASTAPI_URL = "http://127.0.0.1:8000"
+FASTAPI_URL = os.getenv("FASTAPI_URL", "http://127.0.0.1:8000").rstrip("/")
 LIVEKIT_URL = os.getenv("LIVEKIT_URL", "")
 
 st.set_page_config(
@@ -30,19 +29,39 @@ st.set_page_config(
 )
 
 
-def extract_pdf_text(uploaded_file) -> str:
-    """Extract text from the uploaded resume PDF."""
+def parse_resume_pdf(uploaded_file) -> str | None:
+    """Upload the resume PDF to FastAPI /api/parse-resume for safe parsing & cleanup."""
 
-    text = ""
+    try:
+        response = requests.post(
+            f"{FASTAPI_URL}/api/parse-resume",
+            files={
+                "file": (
+                    uploaded_file.name,
+                    uploaded_file.getvalue(),
+                    "application/pdf",
+                )
+            },
+            timeout=30,
+        )
 
-    with pdfplumber.open(uploaded_file) as pdf:
-        for page in pdf.pages:
-            page_text = page.extract_text()
+        if response.status_code == 200:
+            return response.json().get("resume_text", "")
 
-            if page_text:
-                text += page_text + "\n"
+        try:
+            detail = response.json().get("detail", response.text)
+        except ValueError:
+            detail = response.text
 
-    return text
+        st.error(f"Could not parse resume PDF: {detail}")
+
+    except requests.RequestException:
+        st.error(
+            f"Could not connect to FastAPI at {FASTAPI_URL}. "
+            "Make sure the FastAPI backend is running."
+        )
+
+    return None
 
 
 def start_interview(payload: Dict[str, Any]) -> Dict[str, Any] | None:
@@ -62,7 +81,7 @@ def start_interview(payload: Dict[str, Any]) -> Dict[str, Any] | None:
 
     except requests.RequestException:
         st.error(
-            "Could not connect to FastAPI at port 8000. "
+            f"Could not connect to FastAPI at {FASTAPI_URL}. "
             "Make sure the FastAPI backend is running."
         )
 
@@ -147,23 +166,31 @@ def render_livekit_voice_client(livekit_url: str, token: str) -> None:
     <script src="https://cdn.jsdelivr.net/npm/livekit-client/dist/livekit-client.umd.min.js"></script>
 
     <style>
-        body {{
+        html, body {{
             margin: 0;
-            background: #111827;
+            padding: 0;
+            background: transparent;
             color: #f9fafb;
             font-family: Arial, sans-serif;
+            overflow: hidden;
         }}
 
         .voice-card {{
-            padding: 20px;
+            box-sizing: border-box;
+            padding: 24px 20px 22px;
             border-radius: 14px;
             background: linear-gradient(135deg, #111827, #1f2937);
             text-align: center;
         }}
 
+        .voice-card h3 {{
+            margin: 6px 0 8px;
+            font-size: 20px;
+        }}
+
         .status {{
             display: inline-block;
-            margin: 12px 0;
+            margin: 8px 0 14px;
             padding: 8px 14px;
             border-radius: 999px;
             background: #374151;
@@ -171,17 +198,23 @@ def render_livekit_voice_client(livekit_url: str, token: str) -> None:
         }}
 
         .orb {{
-            width: 86px;
-            height: 86px;
-            margin: 8px auto 16px;
+            width: 82px;
+            height: 82px;
+            margin: 6px auto 14px;
             border-radius: 50%;
             background: #4f46e5;
             box-shadow: 0 0 0 12px rgba(79, 70, 229, 0.18);
         }}
 
         .orb.connected {{
-            animation: pulse 1.6s infinite;
             background: #10b981;
+            box-shadow: 0 0 0 12px rgba(16, 185, 129, 0.2);
+        }}
+
+        .orb.speaking {{
+            animation: pulse 1.2s infinite;
+            background: #10b981;
+            box-shadow: 0 0 0 16px rgba(16, 185, 129, 0.32);
         }}
 
         @keyframes pulse {{
@@ -203,6 +236,11 @@ def render_livekit_voice_client(livekit_url: str, token: str) -> None:
 
         button.secondary {{
             background: #374151;
+        }}
+
+        button:disabled {{
+            opacity: 0.5;
+            cursor: not-allowed;
         }}
     </style>
 
@@ -239,6 +277,13 @@ def render_livekit_voice_client(livekit_url: str, token: str) -> None:
 
         connectButton.addEventListener("click", async () => {{
             try {{
+                if (room) {{
+                    try {{
+                        await room.disconnect();
+                    }} catch (_) {{}}
+                    room = null;
+                }}
+
                 setStatus("Connecting to interview room...");
 
                 room = new LivekitClient.Room();
@@ -255,17 +300,19 @@ def render_livekit_voice_client(livekit_url: str, token: str) -> None:
                 room.on(
                     LivekitClient.RoomEvent.ActiveSpeakersChanged,
                     (speakers) => {{
-                        voiceOrb.classList.toggle("connected", speakers.length > 0);
+                        voiceOrb.classList.toggle("speaking", speakers.length > 0);
                     }}
                 );
 
                 room.on(
                     LivekitClient.RoomEvent.Disconnected,
                     () => {{
+                        microphoneEnabled = false;
                         setStatus("Disconnected");
-                        voiceOrb.classList.remove("connected");
+                        voiceOrb.classList.remove("connected", "speaking");
                         connectButton.disabled = false;
                         muteButton.disabled = true;
+                        muteButton.textContent = "Mute Microphone";
                     }}
                 );
 
@@ -308,7 +355,7 @@ def render_livekit_voice_client(livekit_url: str, token: str) -> None:
     </script>
     """
 
-    components.html(livekit_html, height=260)
+    components.html(livekit_html, height=320)
 
 
 # Session-state defaults
@@ -385,17 +432,21 @@ if st.session_state.stage == "setup":
 
         else:
             with st.spinner("Analyzing your resume and preparing the interview..."):
-                resume_text = extract_pdf_text(uploaded_resume)
+                resume_text = parse_resume_pdf(uploaded_resume)
 
-                result = start_interview(
-                    {
-                        "resume_text": resume_text,
-                        "jd_text": jd_input,
-                        "experience_level": experience_level,
-                        "round_type": round_type,
-                        "difficulty": difficulty,
-                        "interview_duration_minutes": interview_duration,
-                    }
+                result = (
+                    start_interview(
+                        {
+                            "resume_text": resume_text,
+                            "jd_text": jd_input,
+                            "experience_level": experience_level,
+                            "round_type": round_type,
+                            "difficulty": difficulty,
+                            "interview_duration_minutes": interview_duration,
+                        }
+                    )
+                    if resume_text
+                    else None
                 )
 
             if result:
@@ -477,6 +528,9 @@ elif st.session_state.stage == "active_interview":
 
             if latest_state.get("is_complete"):
                 st.success("Interview complete. Your scorecard is ready.")
+                if st.button("View Scorecard Now", type="primary", key="fragment_open_scorecard"):
+                    st.session_state.stage = "scorecard"
+                    st.rerun(scope="app")
 
     live_transcript()
 

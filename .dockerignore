@@ -1,0 +1,21 @@
+# Secrets & local runtime data — never bake into Docker images
+.env
+.env.*
+data/
+
+# Python environments & caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# VCS & editor files
+.git/
+.gitignore
+.DS_Store
+.vscode/
+
+# Tests & docs not needed at runtime
+tests/
+README.md
